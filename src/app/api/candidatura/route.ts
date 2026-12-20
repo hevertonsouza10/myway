@@ -1,8 +1,8 @@
-// Recebe o formulário de /candidatura e envia o lead para o CRM do Anexo Chat.
-// O token do Anexo fica só aqui no servidor (variável ANEXO_TOKEN na Vercel).
+// Recebe o formulário de /candidatura e envia o lead para o Funil do MW Manager.
+// O token fica só aqui no servidor (MYWAY_LEAD_URL e MYWAY_SITE_TOKEN na Vercel).
 import { NextResponse, type NextRequest } from "next/server";
 import { candidaturaPrograms, candidaturaUnits } from "@/content/candidatura";
-import { anexoConfigured, normalizePhone, sendLeadToAnexo } from "@/lib/anexo";
+import { managerConfigured, normalizePhone, sendLeadToManager } from "@/lib/myway-manager";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -93,48 +93,41 @@ export async function POST(request: NextRequest) {
     return fail(400, "É preciso autorizar o contato para enviar a candidatura.");
   }
 
-  if (!anexoConfigured()) {
-    console.error("Candidatura: ANEXO_TOKEN não configurado.");
+  if (!managerConfigured()) {
+    console.error("Candidatura: MYWAY_LEAD_URL ou MYWAY_SITE_TOKEN não configurado.");
     return fail(503, "Não conseguimos registrar agora. Fale com a gente pelo WhatsApp.");
   }
 
   const submittedAt = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
-  const observation = [
+  const message = [
     `CANDIDATURA: ${program}`,
     `Data: ${submittedAt}`,
     `Unidade: ${unit}`,
-    `Cidade: ${city}`,
-    `E-mail: ${email}`,
-    company && `Empresa: ${company}`,
     role && `Cargo: ${role}`,
-    motivation && `Por que quer participar: ${motivation}`,
     `Origem: ${source}`,
-  ].filter(Boolean).join("\n");
+    // Por último: o Manager aceita até 1.000 caracteres e o corte cai aqui.
+    motivation && `Por que quer participar: ${motivation}`,
+  ].filter(Boolean).join("\n").slice(0, 1000);
+
+  // "5551999991234" -> "(51) 99999-1234", formato que o Manager aceita.
+  const national = phone.slice(2);
+  const maskedPhone = `(${national.slice(0, 2)}) ${national.slice(2, -4)}-${national.slice(-4)}`;
+  const page = request.headers.get("referer") || `https://${request.headers.get("host")}/candidatura`;
 
   try {
-    await sendLeadToAnexo({
-      name,
-      phone,
-      email,
-      observation,
-      firstName: name.split(" ")[0],
-      program,
-      attributes: [
-        ["programa", program, "Turma de interesse"],
-        ["unidade", unit, "Unidade"],
-        ["cidade", city, "Cidade"],
-        ["email", email, "E-mail"],
-        ["empresa", company, "Empresa"],
-        ["cargo", role, "Cargo"],
-        ["motivacao", motivation, "Por que quer participar"],
-        ["origem", source, "Origem do lead"],
-        ["data_candidatura", submittedAt, "Data da candidatura"],
-      ],
-    });
-    return NextResponse.json({ ok: true });
+    const result = await sendLeadToManager(
+      { name, phone: maskedPhone, email, city, company, message, page },
+      ip === "local" ? "" : ip,
+    );
+    if (result.ok) return NextResponse.json({ ok: true });
+
+    // Registra só o código técnico, sem dados pessoais do candidato.
+    console.error("Candidatura: Manager recusou:", result.status, result.error);
+    if (result.status === 422 && result.message) return fail(400, result.message);
+    if (result.status === 429) return fail(429, "Muitas tentativas. Aguarde um pouco e tente de novo.");
+    return fail(502, "Não conseguimos registrar agora. Tente de novo em instantes ou fale pelo WhatsApp.");
   } catch (error) {
-    // Registra só o erro técnico, sem dados pessoais do candidato.
-    console.error("Candidatura: falha no Anexo:", (error as Error).message);
+    console.error("Candidatura: falha no Manager:", (error as Error).message);
     return fail(502, "Não conseguimos registrar agora. Tente de novo em instantes ou fale pelo WhatsApp.");
   }
 }
